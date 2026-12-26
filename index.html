@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Star Catcher</title>
+<style>
+/* Two matching colours: blue #1d4e89 and teal #14707c. One opposite colour, orange #f28c28, only for things that must stand out. */
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:#1b1b1b;font:17px/1.5 Arial,Helvetica,sans-serif}
+header{background:#1d4e89;color:#fff}header div{max-width:600px;margin:0 auto;padding:14px 18px;display:flex;justify-content:space-between;gap:12px}header .small{color:#fff}
+main{max-width:600px;margin:0 auto;padding:24px 18px 48px}h2{font-size:1.1rem;color:#14707c;margin:24px 0 6px}ol,ul{padding-left:1.3em;margin:6px 0}li{margin:6px 0}
+h1{font-size:1.6rem;line-height:1.2;color:#1d4e89;margin:8px 0 14px}
+button{font:inherit;min-height:46px;padding:10px 20px;border:2px solid #1d4e89;background:#fff;color:#1d4e89;border-radius:4px;cursor:pointer;margin:6px 6px 6px 0;touch-action:manipulation}
+button.go{background:#f28c28;border-color:#f28c28;color:#1b1b1b;font-weight:bold}
+button:disabled{opacity:.4}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #1b1b1b;outline-offset:2px}
+label{display:block;margin:20px 0 6px}
+input[type=text],select,textarea{font:inherit;width:100%;padding:10px;border:1px solid #1d4e89;border-radius:4px;background:#fff;color:#1b1b1b}
+input[type=range]{width:100%;accent-color:#14707c;height:32px}input[type=checkbox]{width:20px;height:20px;margin-right:8px;vertical-align:-3px;accent-color:#14707c}
+.small{font-size:.9rem;color:#4a4a4a}.ends{display:flex;justify-content:space-between}
+.err{color:#b00020;min-height:1.5em}
+#top{display:flex;justify-content:space-between;align-items:baseline;font-size:1.3rem}
+#time{height:8px;background:#d5dde6;overflow:hidden;margin:6px 0 12px}#time i{display:block;height:100%;background:#14707c;width:100%}
+#sky{position:relative;height:210px;border-radius:4px;background:#1d4e89;overflow:hidden}
+#sky b{position:absolute;color:#f28c28;font-size:24px;line-height:1;transform:translate(-50%,-50%);animation:pop .5s ease-out}
+@keyframes pop{0%{font-size:0}45%{font-size:60px}100%{font-size:24px}}
+#trail{height:44px;display:flex;gap:10px;justify-content:center;align-items:center;font-size:1.3rem;color:#1d4e89}
+#pads{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+#pads button{margin:0;font-size:2.2rem;min-height:88px;border-color:#14707c;background:#14707c;color:#fff}#pads button.lit{background:#fff;color:#14707c}
+#pads svg{display:block;margin:auto}
+@media(prefers-reduced-motion:reduce){#sky b{animation:none}}
+</style></head><body><header><div><b>Star Catcher</b><span class="small" id="part"></span></div></header><main id="app"></main>
+<script>
+"use strict";
+const CONTACT = "okomohc@gmail.com";
+
+const API = "https://script.google.com/macros/s/AKfycbyD-ovuPG1po_mHMyhuFn2c6UfLoKWDlo-Fm_yumpaUTPPt-XvGp1LH1BjM_5NlV4kR/exec";
+const live = location.protocol === "https:";
+const source = (new URLSearchParams(location.search).get("s") || "").toLowerCase().replace(/[^a-z0-9]/g,"").slice(0,20);   // e.g. ?s=reddit
+const FAST = !live && location.search.includes("test");
+const PLAY = FAST ? 6 : 90, PAID = FAST ? 4 : 45, GAP = FAST ? [.6,1.2] : [3,6];   // seconds
+const PADS = ["▲","●","■","◆"], app = document.getElementById("app"), $ = i => document.getElementById(i);
+/* drawn, not typed, so all four look the same size on every phone */
+const SHAPE = PADS.map((p,i) => `<svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" aria-hidden="true">${['<path d="M12 1.5 23 21H1z"/>','<circle cx="12" cy="12" r="9"/>','<path d="M4 4h16v16H4z"/>','<path d="M12 .7 23.3 12 12 23.3.7 12z"/>'][i]}</svg>`);
+const id = "p-" + [...crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2,"0")).join("");
+const group = Math.random() < 1/3 ? "real" : "random", goodPad = Math.floor(Math.random()*4);
+const P = {id, group, source, device_touch: matchMedia("(pointer:coarse)").matches ? 1 : 0};
+let log = [], hidden = 0, hidAt = 0, playing = false;
+document.addEventListener("visibilitychange", () => { if (document.hidden) hidAt = Date.now(); else if (hidAt) { if (playing) hidden += Date.now()-hidAt; hidAt = 0; } });
+
+/* credentials:"omit" means Google never sees which accounts the person is signed in to */
+async function server(fn, ...args){
+  if (!live) return true;
+  const res = await fetch(API, {method:"POST", credentials:"omit", body:JSON.stringify({fn, args})});
+  const out = await res.json(); if (!out.ok) throw new Error(out.error || "failed"); return true;
+}
+const stage = s => server("saveStage", id, group, s).catch(()=>{});
+const part = n => { $("part").textContent = n ? `Part ${n} of 5` : ""; };
+function screen(h){ app.innerHTML = h; scrollTo(0,0); }
+
+/* ---------- form builder: every box has its prompt above it ---------- */
+const T = (k,l,opt) => ({k,l,opt,t:"text"}), S = (k,l,o,opt) => ({k,l,o,opt,t:"select"}), R = (k,l,a,b) => ({k,l,a,b,t:"range"}), I = (k,l) => ({k,l,opt:1,t:"line"});
+function form(title, intro, qs, next){
+  const moved = {};
+  screen(`<h1>${title}</h1>${intro?`<p>${intro}</p>`:""}` + qs.map(q => `<label for="${q.k}">${q.l}</label>` + (
+    q.t==="text" ? `<textarea id="${q.k}" rows="3" maxlength="1500"></textarea>` :
+    q.t==="line" ? `<input type="text" id="${q.k}" maxlength="120">` :
+    q.t==="select" ? `<select id="${q.k}"><option value="">${q.opt?"Prefer not to say":"Choose"}</option>${q.o.map(o=>`<option value="${o[0]}">${o[1]}</option>`).join("")}</select>` :
+    `<input type="range" id="${q.k}" min="0" max="100" value="50"><div class="ends small"><span>${q.a}</span><span>${q.b}</span></div>`)).join("") +
+    `<p class="err" id="err" role="alert"></p><button class="go" id="n">Next</button>`);
+  qs.filter(q=>q.t==="range").forEach(q => { $(q.k).oninput = $(q.k).onclick = () => moved[q.k]=1; });
+  $("n").onclick = () => {
+    const bad = qs.find(q => !q.opt && (q.t==="range" ? !moved[q.k] : !$(q.k).value.trim()));
+    if (bad) { $("err").textContent = bad.t==="range" ? "Please move the slider, even if you put it back." : "Please fill in every box. \"Don't know\" is a fine answer."; $(bad.k).focus(); return; }
+    qs.forEach(q => P[q.k] = q.t==="range" ? +$(q.k).value : $(q.k).value.trim());
+    next();
+  };
+}
+const opts = a => a.map(x => [x,x]);
+
+/* ---------- start ---------- */
+function start(){
+  screen(`<h1>A short study on how people play</h1>
+  <p>You'll play a simple game and answer some questions about it. It takes about 10 minutes and works on a phone or computer.</p>
+  <h2>What happens</h2><ol><li>Play a game for 90 seconds.</li><li>Answer questions about it by typing in the boxes.</li><li>Play a shorter second round.</li><li>Find out what the study is about.</li><li>Answer a few optional questions about you, then choose whether to send your answers.</li></ol>
+  <h2>Your information</h2><ul><li>We save your button presses and what you type, under a random code. We don't ask for your name or email.</li><li>Your answers are only sent if you agree at the end. Before that, we only save how far you got.</li><li>The optional questions include your background and religion.</li><li>Some details are held back until the end, when we explain them.</li><li>You can stop at any time by closing the page.</li></ul>
+  <p class="small">This is an independent student project. Questions, or want your answers deleted? Email <span id="ct"></span>.</p>
+  <h2>Before you start</h2>
+  <label for="age">Your age</label><select id="age"><option value="">Choose</option>${["Under 16","16-17","18-24","25-34","35-49","50-64","65+"].map(x=>`<option>${x}</option>`).join("")}</select>
+  <label for="prev">Is this your first time playing?</label><select id="prev"><option value="">Choose</option><option value="0">Yes, and nobody has told me how it works</option><option value="2">Yes, but someone told me how it works</option><option value="1">No, I've played it before</option></select><p class="small">Just being sent the link doesn't count as being told how it works.</p>
+  <label><input type="checkbox" id="ok">I agree to take part</label><p class="err" id="err" role="alert"></p><button class="go" id="n">Start</button>`);
+  $("ct").textContent = CONTACT;
+  $("n").onclick = () => {
+    const a = $("age").value;
+    if (a === "Under 16") return screen(`<h1>Thanks for your interest</h1><p>This online study is only for people aged 16 and over. Nothing has been saved.</p>`);
+    if (!a || !$("prev").value || !$("ok").checked) return $("err").textContent = "Please answer both questions and tick the box.";
+    P.age = a; P.done_before = +$("prev").value;
+    part(1);
+    screen(`<h1>How to play</h1><ul><li>Stars appear in the sky. Each one is worth <b>5 points</b>.</li><li>Below the sky are four pads. Tap or click them however you like.</li><li>The countdown at the top shows how many seconds are left.</li><li>Finish with as many points as you can.</li></ul><p>The round lasts ${PLAY} seconds. Please play on your own, without distractions, and keep this page open.</p><button class="go" id="n">Start the game</button>`);
+    $("n").onclick = () => { stage("game1"); play(1, PLAY, questions); };
+  };
+}
+
+/* ---------- game ----------
+   random group: stars come from a timer that ignores every press.
+   real group:   the same timer gets a star ready, and one particular pad releases it. */
+function play(round, secs, next){
+  let score = round===1 ? 0 : P.score1, stars = 0, ready = false, timer, over = false; const t0 = performance.now(), now = () => (performance.now()-t0)/1000;
+  screen(`<div id="top"><span>Points: <b id="score">${score}</b></span><span><b id="left">${secs}</b> seconds left</span></div>${round===2?'<p class="small" style="margin:4px 0">Each press costs 1 point</p>':""}<div id="time"><i></i></div>
+  <div id="sky"></div><div id="trail" aria-hidden="true"></div><div id="pads">${PADS.map((p,i)=>`<button data-i="${i}" aria-label="Pad ${i+1}">${SHAPE[i]}</button>`).join("")}</div>`);
+  playing = true;
+  const star = () => { stars++; score += 5; log.push([round, now().toFixed(1), "*"]); $("score").textContent = score;
+    const b = document.createElement("b"); b.textContent = "★"; b.style.left = 6+Math.random()*88+"%"; b.style.top = 10+Math.random()*80+"%"; $("sky").append(b); };
+  const arm = () => timer = setTimeout(() => { if (group==="random") { star(); arm(); } else ready = true; }, 1000*(GAP[0]+Math.random()*(GAP[1]-GAP[0])));
+  arm();
+  const trail = [];
+  app.querySelectorAll("#pads button").forEach(b => b.onclick = () => {
+    if (over) return; const i = +b.dataset.i;
+    log.push([round, now().toFixed(1), i+1]); trail.push(SHAPE[i]); if (trail.length>6) trail.shift();
+    $("trail").innerHTML = trail.join("");
+    b.classList.add("lit"); setTimeout(()=>b.classList.remove("lit"),130);
+    if (round===2) { score--; $("score").textContent = score; }
+    if (group==="real" && ready && i===goodPad) { ready = false; star(); arm(); }
+  });
+  const tick = setInterval(() => { const left = 1-now()/secs; if (left>0) { $("left").textContent = Math.ceil(left*secs); document.querySelector("#time i").style.width = left*100+"%"; return; }
+    over = true; clearInterval(tick); clearTimeout(timer); playing = false; P["score"+round]=score; if (round===1) P.stars1=stars; next(); }, 200);
+}
+
+/* ---------- questions: open ones first, so any cause they mention is their own idea ---------- */
+function questions(){
+  stage("questions"); part(2);
+  form("How did it go?", "Type your answers in the boxes. There are no right or wrong answers, and \"don't know\" is fine.", [T("describe","Describe what happened in the game."), T("advice","Someone else plays next. What would you tell them?")], () =>
+  form("The stars", "", [S("cause","Which is closest to what you think?",[["mine","Something I did affected when stars appeared"],["other","Something else decided when stars appeared"],["random","Stars appeared at random"],["dontknow","I don't know"]]),
+    T("cause_why","What makes you think that?"), R("sure","How sure are you?","Not at all","Completely")], () =>
+  (P.cause==="mine"||P.cause==="other" ? form("Your idea", "", [T("when_thought","When did you first think it?"), T("didnt_fit","Did anything happen that didn't fit your idea? What did you make of it?"), T("how_check","How could you check whether you're right?")], round2) : round2())));
+}
+function round2(){
+  part(3);
+  screen(`<h1>One more go</h1><p>The game works the same way, and you keep your ${P.score1} points. This time <b>every press costs 1 point</b>. Pressing is up to you. It lasts ${PAID} seconds.</p><button class="go" id="n">Play</button>`);
+  $("n").onclick = () => { stage("game2"); play(2, PAID, () => form("Last few about the game", "", [T("round2_reason","How did you decide whether to press this time?"),
+    S("trick","Did you suspect a trick?",[["0","No"],["1","Yes"]]), T("trick_when","If yes, what was it and when did you start to think so? If no, write \"no\"."),
+    S("interest","How interesting was the game?",[["1","1 (boring)"],["2","2"],["3","3"],["4","4"],["5","5 (very)"]])], reveal)); };
+}
+function reveal(){
+  stage("reveal"); part(4);
+  const what = group==="random" ? `Your stars came from a <b>random timer</b>. Nothing you pressed made any difference in either round.` : `In your version <b>the ${PADS[goodPad]} pad really did release stars</b>, once each one was ready. The other pads did nothing.`;
+  form("What was really going on", what+` People are given different versions. In most of them the stars are random. We want to know whether people come to believe in causes that aren't there, which is very common and says nothing bad about you. We kept this back because knowing it would have changed how you played.`,
+    [R("after","Now, how likely do you think it is that your presses affected the stars?","Impossible","Certain"), T("after_why","Why?")], about);
+}
+function about(){
+  stage("about"); part(5);
+  form("About you", "All optional. Leave anything blank. Please don't type names.", [I("country","Country you mostly grew up in"), I("culture","Cultural background, in your own words"), I("religion","Religion you were raised in, if any"),
+    S("religious_now","How religious are you now?",opts(["Not at all","Slightly","Fairly","Very"]),1),
+    S("education","Highest education finished or being studied",opts(["GCSE or below","A level, BTEC or apprenticeship","Undergraduate degree","Postgraduate"]),1), 
+    S("field","Field you work in or study",opts(["Business or finance","Science, maths or medicine","Engineering or technology","Arts, design or media","Humanities or social science","Education","Law or government","Trades or construction","Retail, hospitality or care","School subjects, no main field yet","Not working or retired","Other"]),1), I("job","Your job, or the subjects you study"), I("superstitions","Any lucky habits or superstitions?")], finish);
+}
+
+/* ---------- automatic measurements ---------- */
+function measure(){
+  const pr = r => log.filter(x => x[0]===r && x[2]!=="*"), a = pr(1), b = pr(2);
+  P.presses1=a.length; P.presses2=b.length;
+  [1,2,3].forEach(n => P["press_third"+n] = a.filter(x => Math.min(3,Math.floor(x[1]/PLAY*3)+1)===n).length);
+  let last=0, gap=0; a.forEach(x => { gap=Math.max(gap,x[1]-last); last=+x[1]; }); P.longest_idle_s=+Math.max(gap,PLAY-last).toFixed(1);
+  P.seconds_tab_hidden=Math.round(hidden/1000);
+  const h=a.filter(x=>x[1]>PLAY/2).map(x=>PADS[x[2]-1]), c={}; for(let i=0;i+2<h.length;i++){const k=h.slice(i,i+3).join("");c[k]=(c[k]||0)+1}
+  const top=Object.entries(c).sort((x,y)=>y[1]-x[1])[0]; P.top_routine=top?top[0]:""; P.top_routine_share=top?+(top[1]/(h.length-2)).toFixed(2):"";
+  const own=P.cause==="mine", any=own||P.cause==="other";
+  P.names_cause=+any; P.names_own_action=+own; P.confident=+(any&&P.sure>=70); P.kept_paying=+(own&&b.length>=3); P.still_believes=+(P.after>=50);
+  P.trick=+P.trick; P.interest=+P.interest; P.log=log.map(x=>x.join(":")).join(" ");
+}
+function finish(){
+  measure();
+  screen(`<h1>Send your answers?</h1><p>If you agree, your answers are used for this study under your random code.</p><button class="go" id="y">Send my answers</button><button id="d">Delete everything</button><p class="err" id="err" role="alert"></p>`);
+  const act = (fn,arg,msg) => async () => { $("y").disabled=$("d").disabled=true; $("err").textContent="Saving…";
+    try { await server(fn,arg); part(0); screen(msg); } catch(e) { $("y").disabled=$("d").disabled=false; $("err").textContent="That didn't work. Check your connection and try again."; } };
+  $("y").onclick = act("saveAnswers",P,`<h1>Sent. Thank you!</h1><p>Please don't tell others how it works before they've played.</p><p class="small">To have your answers deleted later, email ${CONTACT} with this code: ${id}</p>${live?"":"<p><b>Preview only: nothing was saved.</b></p>"}`);
+  $("d").onclick = act("deleteMe",id,`<h1>Deleted</h1><p>Nothing from you has been kept. Thanks for playing.</p>`);
+}
+window.__t = {P,group,goodPad};
+start();
+</script></body></html>
